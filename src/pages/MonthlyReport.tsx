@@ -191,6 +191,10 @@ export default function MonthlyReport() {
   };
 
   const stats = calculateStats();
+  const latestPatrolDate = reportData?.patrols.reduce(
+    (latestDate, patrol) => patrol.date > latestDate ? patrol.date : latestDate,
+    ''
+  );
   const selectedSiteName =
     selectedSiteId === 'all'
       ? '全現場'
@@ -342,7 +346,7 @@ export default function MonthlyReport() {
                   <p className="break-words whitespace-normal">対象現場：{selectedSiteName}</p>
                 </div>
                 <div className="text-left md:text-right shrink-0">
-                  <p>作成日：{format(new Date(), 'yyyy年MM月dd日')}</p>
+                  <p>作成日：{latestPatrolDate ? format(parseISO(latestPatrolDate), 'yyyy年MM月dd日') : '—'}</p>
                 </div>
               </div>
             </div>
