@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
-import { doc, collection, query, where, onSnapshot, addDoc, updateDoc, deleteDoc, getDocs } from 'firebase/firestore';
+import { doc, collection, query, where, onSnapshot, updateDoc, deleteDoc, getDocs } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, uploadPhoto } from '../lib/firebase';
+import { addFindingResponse, SiteUnavailableError } from '../lib/sites';
 import { canUseFieldFeatures, canUseSafetyFeatures } from '../lib/permissions';
 import { FINDING_STATUSES, FINDING_TYPES, isCorrectionRequired } from '../lib/findings';
 import { useAuth } from '../contexts/AuthContext';
@@ -224,8 +225,7 @@ const FindingDetail: React.FC = () => {
       }
 
       setActionStatus('Firestoreへ保存中...');
-      await addDoc(collection(db, 'corrective_actions'), {
-        findingId,
+      await addFindingResponse('corrective_actions', findingId, {
         date: new Date().toISOString(),
         description: actionDescription,
         inputter: profile.displayName,
@@ -250,7 +250,9 @@ const FindingDetail: React.FC = () => {
     } catch (err) {
       console.error("Save failed:", err);
       setActionStatus('保存失敗');
-      setActionError('保存処理に失敗しました。必須項目や権限を確認してください。');
+      setActionError(err instanceof SiteUnavailableError
+        ? err.message
+        : '保存処理に失敗しました。必須項目や権限を確認してください。');
       try {
         handleFirestoreError(err, OperationType.CREATE, 'corrective_actions');
       } catch (e) {
@@ -272,8 +274,7 @@ const FindingDetail: React.FC = () => {
 
     setSubmitting(true);
     try {
-      await addDoc(collection(db, 'confirmations'), {
-        findingId,
+      await addFindingResponse('confirmations', findingId, {
         date: new Date().toISOString(),
         confirmer: profile.displayName,
         result: confirmationResult,
@@ -289,6 +290,10 @@ const FindingDetail: React.FC = () => {
       setConfirmationResult('完了');
       setConfirmationComment('');
     } catch (error) {
+      if (error instanceof SiteUnavailableError) {
+        alert(error.message);
+        return;
+      }
       handleFirestoreError(error, OperationType.CREATE, 'confirmations');
       alert('確認結果の登録に失敗しました。');
     } finally {

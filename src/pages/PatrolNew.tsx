@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { collection, addDoc, query, getDocs } from 'firebase/firestore';
+import { collection, doc, query, getDocs, runTransaction } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { requireWritableSite, SiteUnavailableError } from '../lib/sites';
 import { useAuth } from '../contexts/AuthContext';
 import { ArrowLeft, Save } from 'lucide-react';
 import { format } from 'date-fns';
@@ -33,7 +34,7 @@ const PatrolNew: React.FC = () => {
         const querySnapshot = await getDocs(q);
         const siteData: Site[] = [];
         querySnapshot.forEach((doc) => {
-          siteData.push({ id: doc.id, name: doc.data().name });
+          if (doc.get('deleting') !== true) siteData.push({ id: doc.id, name: doc.get('name') });
         });
         setSites(siteData);
       } catch (error) {
@@ -58,13 +59,21 @@ const PatrolNew: React.FC = () => {
     
     setLoading(true);
     try {
-      const docRef = await addDoc(collection(db, 'patrols'), {
-        ...formData,
-        authorUid: user.uid,
-        createdAt: new Date().toISOString()
+      const docRef = doc(collection(db, 'patrols'));
+      await runTransaction(db, async (transaction) => {
+        await requireWritableSite(transaction, formData.siteId);
+        transaction.set(docRef, {
+          ...formData,
+          authorUid: user.uid,
+          createdAt: new Date().toISOString(),
+        });
       });
       navigate(`/patrols/${docRef.id}`);
     } catch (error) {
+      if (error instanceof SiteUnavailableError) {
+        alert(error.message);
+        return;
+      }
       handleFirestoreError(error, OperationType.CREATE, 'patrols');
       alert('保存に失敗しました。');
     } finally {
