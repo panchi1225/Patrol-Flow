@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { collection, addDoc, doc, getDoc, query, where, getDocs, orderBy, limit } from 'firebase/firestore';
+import { collection, doc, getDoc, query, where, getDocs, orderBy, limit, runTransaction } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, uploadPhoto } from '../lib/firebase';
+import { requireWritableSite, SiteUnavailableError } from '../lib/sites';
 import { useAuth } from '../contexts/AuthContext';
 import { FINDING_STATUSES, FINDING_TYPES } from '../lib/findings';
 import { ArrowLeft, Save, MapPin, Calendar, Camera, Info, X, AlertCircle, Repeat } from 'lucide-react';
@@ -303,13 +304,19 @@ const FindingNew: React.FC = () => {
         delete (saveFormData as any).repeatSourceId;
       }
 
-      await addDoc(collection(db, 'findings'), {
-        ...saveFormData,
-        patrolId,
-        siteId,
-        photoUrl,
-        authorUid: user.uid,
-        createdAt: new Date().toISOString()
+      const findingRef = doc(collection(db, 'findings'));
+      await runTransaction(db, async (transaction) => {
+        await requireWritableSite(transaction, siteId);
+        const patrol = await transaction.get(doc(db, 'patrols', patrolId));
+        if (!patrol.exists() || patrol.get('siteId') !== siteId) throw new SiteUnavailableError();
+        transaction.set(findingRef, {
+          ...saveFormData,
+          patrolId,
+          siteId,
+          photoUrl,
+          authorUid: user.uid,
+          createdAt: new Date().toISOString(),
+        });
       });
 
       setSubmitStatus('保存完了');
