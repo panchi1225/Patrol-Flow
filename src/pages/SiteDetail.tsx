@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { doc, getDoc, collection, query, where, onSnapshot } from 'firebase/firestore';
+import { doc, updateDoc, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { FINDING_STATUSES, isCorrectionRequired } from '../lib/findings';
+import { canUseSafetyFeatures } from '../lib/permissions';
 import { useAuth } from '../contexts/AuthContext';
-import { MapPin, Calendar, User, ClipboardList, ArrowLeft } from 'lucide-react';
+import SiteForm from '../components/SiteForm';
+import { MapPin, Calendar, User, Pencil, ArrowLeft } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 
 interface Site {
@@ -60,29 +62,27 @@ const getStatusDisplay = (patrolId: string, findings: Finding[]) => {
   return { label: '状態不明', className: 'bg-gray-100 text-gray-700' };
 };
 
-const SiteDetail: React.FC = () => {
+export default function SiteDetail() {
   const { siteId } = useParams<{ siteId: string }>();
+  return siteId ? <SiteDetailContent key={siteId} siteId={siteId} /> : null;
+}
+
+const SiteDetailContent: React.FC<{ siteId: string }> = ({ siteId }) => {
   const { profile, isAuthReady } = useAuth();
-  const [site, setSite] = useState<Site | null>(null);
+  const [site, setSite] = useState<Site | null>();
   const [patrols, setPatrols] = useState<Patrol[]>([]);
   const [findings, setFindings] = useState<Finding[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingFindings, setLoadingFindings] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const canEdit = canUseSafetyFeatures(profile?.role);
 
   useEffect(() => {
-    if (!isAuthReady || !profile || !siteId) return;
+    if (!isAuthReady || !profile) return;
 
-    const fetchSite = async () => {
-      try {
-        const siteDoc = await getDoc(doc(db, 'sites', siteId));
-        if (siteDoc.exists()) {
-          setSite({ id: siteDoc.id, ...siteDoc.data() } as Site);
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, `sites/${siteId}`);
-      }
-    };
-
-    fetchSite();
+    const unsubscribeSite = onSnapshot(doc(db, 'sites', siteId), (snapshot) => {
+      setSite(snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } as Site : null);
+    }, (error) => handleFirestoreError(error, OperationType.GET, `sites/${siteId}`));
 
     const qPatrols = query(collection(db, 'patrols'), where('siteId', '==', siteId));
     const unsubscribePatrols = onSnapshot(qPatrols, (snapshot) => {
@@ -102,16 +102,17 @@ const SiteDetail: React.FC = () => {
         findingData.push({ id: doc.id, ...doc.data() } as Finding);
       });
       setFindings(findingData);
-      setLoading(false);
+      setLoadingFindings(false);
     }, (error) => handleFirestoreError(error, OperationType.LIST, 'findings'));
 
     return () => {
+      unsubscribeSite();
       unsubscribePatrols();
       unsubscribeFindings();
     };
   }, [isAuthReady, profile, siteId]);
 
-  if (loading) return <div className="p-8 text-center text-gray-500">読み込み中...</div>;
+  if (site === undefined || loadingFindings) return <div className="p-8 text-center text-gray-500">読み込み中...</div>;
   if (!site) return <div className="p-8 text-center text-red-500">現場が見つかりません。</div>;
 
   return (
@@ -139,39 +140,74 @@ const SiteDetail: React.FC = () => {
       <div className="space-y-6">
         <div className="space-y-6">
           <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-            <h2 className="text-xl font-bold text-gray-900 mb-4 border-b pb-2">現場情報</h2>
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-y-4 gap-x-8">
-              <div>
-                <p className="text-sm text-gray-500 mb-1">発注者</p>
-                <p className="font-medium text-gray-900">{site.client || '-'}</p>
-              </div>
-              <div>
-                <p className="text-sm text-gray-500 mb-1">現場責任者</p>
-                <p className="font-medium text-gray-900 flex items-center">
-                  <User size={16} className="mr-2 text-gray-400" />
-                  {site.manager || '-'}
-                </p>
-              </div>
-              <div className="lg:col-span-2">
-                <p className="text-sm text-gray-500 mb-1">工事場所</p>
-                <p className="font-medium text-gray-900">{site.location || '-'}</p>
-              </div>
-              <div className="lg:col-span-2">
-                <p className="text-sm text-gray-500 mb-1">工期</p>
-                <p className="font-medium text-gray-900 flex items-center">
-                  <Calendar size={16} className="mr-2 text-gray-400" />
-                  {site.startDate ? format(parseISO(site.startDate), 'yyyy/MM/dd') : '-'} 
-                  {' 〜 '} 
-                  {site.endDate ? format(parseISO(site.endDate), 'yyyy/MM/dd') : '-'}
-                </p>
-              </div>
-              {site.notes && (
-                <div className="lg:col-span-2 mt-2">
-                  <p className="text-sm text-gray-500 mb-1">備考</p>
-                  <p className="text-gray-700 whitespace-pre-wrap">{site.notes}</p>
-                </div>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b pb-2">
+              <h2 className="text-xl font-bold text-gray-900">現場情報</h2>
+              {canEdit && !editing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaved(false);
+                    setEditing(true);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 font-medium text-white transition-colors hover:bg-blue-700"
+                >
+                  <Pencil size={16} aria-hidden="true" />
+                  編集
+                </button>
               )}
             </div>
+            {saved && <p role="status" className="mb-4 text-sm text-green-700">現場情報を保存しました。</p>}
+            {editing && canEdit ? (
+              <SiteForm
+                site={site}
+                onCancel={() => setEditing(false)}
+                onSave={async (_values, changes) => {
+                  if (!canEdit) return;
+                  if (Object.keys(changes).length > 0) {
+                    try {
+                      await updateDoc(doc(db, 'sites', siteId), changes);
+                      setSaved(true);
+                    } catch (error) {
+                      handleFirestoreError(error, OperationType.UPDATE, `sites/${siteId}`);
+                    }
+                  }
+                  setEditing(false);
+                }}
+              />
+            ) : (
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-y-4 gap-x-8">
+                <div>
+                  <p className="text-sm text-gray-500 mb-1">発注者</p>
+                  <p className="font-medium text-gray-900">{site.client || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 mb-1">現場責任者</p>
+                  <p className="font-medium text-gray-900 flex items-center">
+                    <User size={16} className="mr-2 text-gray-400" />
+                    {site.manager || '-'}
+                  </p>
+                </div>
+                <div className="lg:col-span-2">
+                  <p className="text-sm text-gray-500 mb-1">工事場所</p>
+                  <p className="font-medium text-gray-900">{site.location || '-'}</p>
+                </div>
+                <div className="lg:col-span-2">
+                  <p className="text-sm text-gray-500 mb-1">工期</p>
+                  <p className="font-medium text-gray-900 flex items-center">
+                    <Calendar size={16} className="mr-2 text-gray-400" />
+                    {site.startDate ? format(parseISO(site.startDate), 'yyyy/MM/dd') : '-'}
+                    {' 〜 '}
+                    {site.endDate ? format(parseISO(site.endDate), 'yyyy/MM/dd') : '-'}
+                  </p>
+                </div>
+                {site.notes && (
+                  <div className="lg:col-span-2 mt-2">
+                    <p className="text-sm text-gray-500 mb-1">備考</p>
+                    <p className="text-gray-700 whitespace-pre-wrap">{site.notes}</p>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -226,5 +262,3 @@ const SiteDetail: React.FC = () => {
     </div>
   );
 };
-
-export default SiteDetail;
